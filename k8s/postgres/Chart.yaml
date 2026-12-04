@@ -1,0 +1,6 @@
+apiVersion: v2
+name: postgres
+description: Один физический Postgres; у каждого сервиса своя база (libraries, reservations, ratings, keycloak)
+type: application
+version: 0.1.0
+appVersion: "14"

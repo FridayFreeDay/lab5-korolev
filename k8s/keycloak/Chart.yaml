@@ -1,0 +1,6 @@
+apiVersion: v2
+name: keycloak
+description: Identity Provider (OpenID Connect) для ЛР5 — Keycloak с realm lab5, хранит данные в общем Postgres
+type: application
+version: 0.1.0
+appVersion: "26.8.2"

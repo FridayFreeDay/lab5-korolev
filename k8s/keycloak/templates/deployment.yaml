@@ -1,0 +1,103 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+spec:
+  replicas: 1
+  # Два Keycloak одновременно на маленькой ноде не помещаются по памяти,
+  # поэтому при обновлении старый под гасится до запуска нового.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: keycloak
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: keycloak
+      annotations:
+        # Пересоздать под, если поменялся realm или пароли.
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      containers:
+        - name: keycloak
+          image: {{ .Values.image }}
+          # --import-realm создаёт realm из /opt/keycloak/data/import при первом старте
+          # и пропускает его, если realm уже есть в базе.
+          args: ["start", "--import-realm"]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 9000
+          env:
+            - name: KC_HOSTNAME
+              value: {{ required "hostname обязателен (http://<IP ingress>)" .Values.hostname | quote }}
+            # Сервисы ходят за JWKs напрямую на keycloak:8080 — отдаём им адреса
+            # по заголовкам запроса, а не по публичному hostname.
+            - name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC
+              value: "true"
+            # Учебный стенд без TLS: и снаружи (ingress по IP), и внутри только HTTP.
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            - name: KC_DB
+              value: postgres
+            {{- with .Values.database }}
+            - name: KC_DB_URL
+              value: "jdbc:postgresql://{{ .host }}:{{ .port }}/{{ .name }}"
+            - name: KC_DB_USERNAME
+              value: {{ .user | quote }}
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .secretName }}
+                  key: {{ .passwordKey }}
+            {{- end }}
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              value: {{ .Values.admin.username | quote }}
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak
+                  key: admin-password
+          # Холодный старт Keycloak (сборка + миграции схемы) — до пары минут.
+          startupProbe:
+            httpGet:
+              path: /health/started
+              port: management
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+            periodSeconds: 5
+            timeoutSeconds: 3
+          # JVM под нагрузкой (JIT-прогрев, GC) отвечает медленно: таймаут по умолчанию
+          # в 1 с приводил к перезапуску живого Keycloak.
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+      volumes:
+        - name: realm
+          secret:
+            secretName: keycloak
+            items:
+              - key: realm.json
+                path: realm.json

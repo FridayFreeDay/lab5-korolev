@@ -1,0 +1,51 @@
+# Имя сервиса: из него строятся имена Deployment/Service и label app.kubernetes.io/name.
+name: ""
+
+replicaCount: 1
+
+image:
+  repository: ""
+  tag: latest
+  pullPolicy: IfNotPresent
+
+port: 8080
+
+# Обычные переменные окружения: KEY: value.
+env: {}
+
+# Подключение к Postgres. Если name пустой — DATABASE_URL не задаётся (gateway).
+# Пароль берётся из Secret, который создаёт чарт k8s/postgres.
+database:
+  name: ""
+  host: postgres
+  port: 5432
+  user: program
+  secretName: postgres
+  passwordKey: program-password
+
+healthPath: /manage/health
+
+readinessProbe:
+  initialDelaySeconds: 3
+  periodSeconds: 3
+  timeoutSeconds: 2
+  failureThreshold: 3
+
+livenessProbe:
+  initialDelaySeconds: 15
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+ingress:
+  enabled: false
+  className: nginx
+  host: ""
+  path: /

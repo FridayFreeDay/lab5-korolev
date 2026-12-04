@@ -1,0 +1,19 @@
+image: postgres:14
+
+# Пароли не хранятся в репозитории: передаются при установке
+#   --set auth.postgresPassword=... --set auth.programPassword=...
+auth:
+  postgresPassword: ""
+  programPassword: ""
+
+storage:
+  size: 2Gi
+  # Пусто — storage class кластера по умолчанию (в Yandex Cloud это yc-network-hdd).
+  className: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi

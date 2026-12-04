@@ -1,0 +1,10 @@
+name: rating
+image:
+  repository: dockerhub-user/lab5-rating   # в CI переопределяется через --set image.repository
+port: 8050
+database:
+  name: ratings
+env:
+  # JWKs Keycloak — внутренний адрес. AUTH_ISSUER зависит от публичного IP
+  # и задаётся в CI: --set env.AUTH_ISSUER=http://<IP>/realms/lab5
+  AUTH_JWKS_URL: http://keycloak:8080/realms/lab5/protocol/openid-connect/certs

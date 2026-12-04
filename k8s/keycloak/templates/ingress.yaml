@@ -1,0 +1,22 @@
+{{- if .Values.ingress.enabled }}
+# Тот же ingress-nginx и тот же IP, что у gateway: nginx объединяет правила
+# разных Ingress, /realms уходит в Keycloak, всё остальное (/) — в gateway.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak
+  labels:
+    app.kubernetes.io/name: keycloak
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - http:
+        paths:
+          - path: {{ .Values.ingress.path }}
+            pathType: Prefix
+            backend:
+              service:
+                name: keycloak
+                port:
+                  name: http
+{{- end }}

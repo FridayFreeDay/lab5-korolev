@@ -1,0 +1,267 @@
+name: GitHub Classroom Workflow
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+env:
+  PYTHON_VERSION: "3.12"
+  NAMESPACE: test
+  SERVICES: "library reservation rating gateway"
+  REALM: lab5
+  POSTMAN_ENV: v4/postman/environment.json
+
+jobs:
+  build:
+    name: Autograding
+    runs-on: ubuntu-latest
+    # education/autograding публикует результат как check run — нужен checks: write.
+    permissions:
+      contents: read
+      checks: write
+      actions: read
+    # Деплои в один namespace не должны идти параллельно.
+    concurrency: k8s-deploy
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@v3
+
+      # ---------- 1. Сборка и unit-тесты (как в ЛР3) ----------
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: "*/requirements-dev.txt"
+
+      - name: Install dependencies
+        run: |
+          pip install \
+            -r library-service/requirements-dev.txt \
+            -r reservation-service/requirements-dev.txt \
+            -r rating-service/requirements-dev.txt \
+            -r gateway-service/requirements-dev.txt
+
+      - name: Start Postgres for unit tests
+        timeout-minutes: 3
+        run: docker compose up -d --wait postgres
+
+      - name: Run unit tests
+        timeout-minutes: 5
+        run: |
+          failed=""
+          for entry in library-service:libraries \
+                       reservation-service:reservations \
+                       rating-service:ratings \
+                       gateway-service:; do
+            service="${entry%%:*}"
+            database="${entry##*:}"
+            if [ -n "${database}" ]; then
+              export TEST_DATABASE_URL="postgresql+psycopg://program:test@localhost:5432/${database}_test"
+            else
+              unset TEST_DATABASE_URL
+            fi
+            echo "::group::pytest ${service}"
+            (cd "${service}" && python -m pytest) || failed="${failed} ${service}"
+            echo "::endgroup::"
+          done
+          if [ -n "${failed}" ]; then
+            echo "::error::Unit-тесты упали:${failed}"
+            exit 1
+          fi
+
+      - name: Stop Postgres for unit tests
+        if: always()
+        run: docker compose down -v
+
+      # ---------- 2. Сборка и публикация образов в Yandex Container Registry ----------
+      # Ноды кластера скачивают образы через свой сервисный аккаунт (роль
+      # container-registry.images.puller) — pull-secret в кластере не нужен.
+
+      - name: Login to Yandex Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: cr.yandex
+          username: json_key
+          password: ${{ secrets.YC_REGISTRY_KEY }}
+
+      # Тег = SHA коммита: каждый деплой однозначно указывает на свою сборку,
+      # и Deployment перекатывается, даже если тег latest не менялся бы.
+      - name: Build and push images
+        timeout-minutes: 10
+        run: docker compose build --push library-service reservation-service rating-service gateway-service
+        env:
+          IMAGE_REGISTRY: ${{ secrets.IMAGE_REGISTRY }}
+          IMAGE_TAG: ${{ github.sha }}
+
+      # ---------- 3. Деплой в k8s ----------
+
+      - uses: azure/setup-helm@v4
+
+      - name: Configure kubectl
+        run: |
+          mkdir -p ~/.kube
+          printf '%s\n' "$KUBE_CONFIG" > ~/.kube/config
+          chmod 600 ~/.kube/config
+          # У CI-аккаунта права только в namespace test (RoleBinding admin).
+          kubectl get pods -n "$NAMESPACE"
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+
+      # Публичный адрес ingress один на gateway и Keycloak; берём его из environment.json,
+      # чтобы issuer токенов и адрес в тестах не разъехались.
+      - name: Resolve public URL
+        run: |
+          public_url=$(jq -r '.values[] | select(.key == "serviceUrl") | .value' "$POSTMAN_ENV")
+          echo "PUBLIC_URL=${public_url}" >> "$GITHUB_ENV"
+          echo "AUTH_ISSUER=${public_url}/realms/${REALM}" >> "$GITHUB_ENV"
+
+      # Тестовый сценарий меняет данные (берёт книги, двигает рейтинг), а PVC переживает
+      # helm upgrade. Чтобы каждый прогон начинался с одинакового состояния, как
+      # `docker compose up` в ЛР3, пересоздаём Postgres вместе с томом.
+      # Keycloak держит realm в той же базе — снимаем его первым, он импортирует realm заново.
+      - name: Deploy Postgres (fresh database)
+        timeout-minutes: 6
+        run: |
+          helm uninstall keycloak --namespace "$NAMESPACE" --wait --ignore-not-found
+          helm uninstall postgres --namespace "$NAMESPACE" --wait --ignore-not-found
+          kubectl delete pvc data-postgres-0 -n "$NAMESPACE" --ignore-not-found --wait
+          helm upgrade --install postgres k8s/postgres \
+            --namespace "$NAMESPACE" \
+            --set auth.postgresPassword="$POSTGRES_PASSWORD" \
+            --set auth.programPassword="$PROGRAM_PASSWORD" \
+            --wait --timeout 4m
+        env:
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          PROGRAM_PASSWORD: ${{ secrets.POSTGRES_PROGRAM_PASSWORD }}
+
+      # Identity Provider. Секреты — через --set-literal: запятые и `=` в паролях
+      # не ломают разбор, как у --set.
+      - name: Deploy Keycloak
+        timeout-minutes: 8
+        run: |
+          helm upgrade --install keycloak k8s/keycloak \
+            --namespace "$NAMESPACE" \
+            --set hostname="$PUBLIC_URL" \
+            --set realm="$REALM" \
+            --set-literal client.secret="$CLIENT_SECRET" \
+            --set-literal user.password="$TEST_USER_PASSWORD" \
+            --set-literal admin.password="$ADMIN_PASSWORD" \
+            --wait --timeout 7m
+        env:
+          CLIENT_SECRET: ${{ secrets.KEYCLOAK_CLIENT_SECRET }}
+          TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
+          ADMIN_PASSWORD: ${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
+
+      # Один чарт k8s/service на все сервисы, отличаются только values-файлом.
+      - name: Deploy services
+        timeout-minutes: 8
+        run: |
+          for svc in $SERVICES; do
+            echo "::group::deploy ${svc}"
+            helm upgrade --install "$svc" k8s/service \
+              --namespace "$NAMESPACE" \
+              -f "k8s/values/${svc}.yaml" \
+              --set image.repository="${IMAGE_REGISTRY}/lab5-${svc}" \
+              --set image.tag="${IMAGE_TAG}" \
+              --set env.AUTH_ISSUER="${AUTH_ISSUER}" \
+              --wait --timeout 3m
+            echo "::endgroup::"
+          done
+          # При повторном прогоне того же коммита helm ничего не перекатит, а базу мы
+          # пересоздали — перезапускаем сервисы, чтобы они создали таблицы и seed-данные.
+          for svc in $SERVICES; do
+            kubectl rollout restart deployment "$svc" -n "$NAMESPACE"
+          done
+          for svc in $SERVICES; do
+            kubectl rollout status deployment "$svc" -n "$NAMESPACE" --timeout=3m
+          done
+          # rollout status не ждёт, пока старые поды догорят; kubectl wait по label
+          # следующего шага падает с NotFound, если старый под исчезнет во время ожидания.
+          for svc in $SERVICES; do
+            for i in $(seq 1 60); do
+              count=$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/name="$svc" --no-headers | wc -l)
+              [ "$count" -eq 1 ] && break
+              sleep 2
+            done
+          done
+        env:
+          IMAGE_REGISTRY: ${{ secrets.IMAGE_REGISTRY }}
+          IMAGE_TAG: ${{ github.sha }}
+
+      - name: Wait before services are ready
+        run: kubectl wait -n "$NAMESPACE" -l app.kubernetes.io/name=gateway pod --for=condition=Ready --timeout 3m
+
+      # Первый запрос после деплоя бывает медленным (холодные соединения к БД и между сервисами).
+      # Прогреваем обе цепочки через ingress: Keycloak отдаёт OIDC metadata,
+      # gateway без токена отвечает 401 (значит, он жив и авторизация включена).
+      - name: Warm up through ingress
+        timeout-minutes: 4
+        run: |
+          wait_for() {
+            local url=$1 expected=$2
+            for i in $(seq 1 30); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" || true)
+              echo "${url} attempt ${i}: ${code}"
+              [ "$code" = "$expected" ] && return 0
+              sleep 5
+            done
+            echo "::error::${url} не ответил ${expected}"
+            return 1
+          }
+          wait_for "${PUBLIC_URL}/realms/${REALM}/.well-known/openid-configuration" 200
+          wait_for "${PUBLIC_URL}/api/v1/libraries?city=%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0&page=1&size=10" 401
+
+      # ---------- 4. Тесты ----------
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install newman
+        run: npm install -g newman
+
+      # В репозитории пароль пользователя и секрет клиента пустые — подставляем их
+      # только в рабочую копию на раннере, в git они не попадают.
+      - name: Inject credentials into Postman environment
+        run: |
+          jq --arg password "$TEST_USER_PASSWORD" --arg secret "$CLIENT_SECRET" '
+            .values |= map(
+              if .key == "password" then .value = $password
+              elif .key == "clientSecret" then .value = $secret
+              else . end)' "$POSTMAN_ENV" > env.tmp
+          mv env.tmp "$POSTMAN_ENV"
+        env:
+          CLIENT_SECRET: ${{ secrets.KEYCLOAK_CLIENT_SECRET }}
+          TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
+
+      - name: Autograding
+        id: autograder
+        uses: education/autograding@v1
+        continue-on-error: true
+
+      - name: Dump cluster state
+        if: failure() || steps.autograder.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          kubectl get pods,svc,ingress -n "$NAMESPACE" -o wide
+          for svc in keycloak $SERVICES; do
+            echo "::group::logs ${svc}"
+            kubectl logs -n "$NAMESPACE" deployment/"$svc" --tail 200 || true
+            echo "::endgroup::"
+          done
+
+      - name: Fail if tests failed
+        if: steps.autograder.outcome == 'failure'
+        run: |
+          echo "::error::Тестовый сценарий не прошёл"
+          exit 1

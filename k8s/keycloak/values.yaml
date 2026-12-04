@@ -1,0 +1,49 @@
+image: quay.io/keycloak/keycloak:26.8.2
+
+# Публичный адрес Keycloak (как его видит клиент): из него строится issuer токенов
+# `<hostname>/realms/<realm>`. Задаётся при установке: --set hostname=http://<IP ingress>
+hostname: ""
+
+realm: lab5
+# Время жизни access-токена. Токен лежит и в retry-очереди gateway, поэтому с запасом.
+accessTokenLifespanSeconds: 3600
+
+# Confidential client для Resource Owner Password flow. Секрет — только через --set.
+client:
+  id: rsoi
+  secret: ""
+
+# Пользователь для тестов. Пароль — только через --set.
+user:
+  username: test-max
+  password: ""
+  email: test-max@example.com
+  firstName: Test
+  lastName: Max
+
+# Пароль bootstrap-администратора (консоль /admin наружу не публикуется).
+admin:
+  username: admin
+  password: ""
+
+# Отдельная база keycloak в общем Postgres (чарт k8s/postgres), роль program.
+database:
+  host: postgres
+  port: 5432
+  name: keycloak
+  user: program
+  secretName: postgres
+  passwordKey: program-password
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  # Наружу — только OIDC-эндпоинты realm (token, certs, well-known), без /admin.
+  path: /realms

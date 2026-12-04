@@ -1,0 +1,14 @@
+name: gateway
+image:
+  repository: dockerhub-user/lab5-gateway   # в CI переопределяется через --set image.repository
+port: 8080
+env:
+  # JWKs Keycloak — внутренний адрес. AUTH_ISSUER зависит от публичного IP
+  # и задаётся в CI: --set env.AUTH_ISSUER=http://<IP>/realms/lab5
+  AUTH_JWKS_URL: http://keycloak:8080/realms/lab5/protocol/openid-connect/certs
+  LIBRARY_SERVICE_URL: http://library:8060
+  RESERVATION_SERVICE_URL: http://reservation:8070
+  RATING_SERVICE_URL: http://rating:8050
+# Наружу через Ingress: gateway на / (и Keycloak на /realms — чарт k8s/keycloak).
+ingress:
+  enabled: true
