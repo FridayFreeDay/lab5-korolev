@@ -260,11 +260,8 @@ jobs:
         id: autograder
         continue-on-error: true
 
-      # Без GOOGLE_API_KEY (выдаётся курсом) отметка в таблицу невозможна —
-      # не роняем из-за неё прогон, тесты к этому моменту уже прошли.
       - name: Github auto grader mark
         uses: Romanow/google-sheet-autograder-marker@v1.0
-        continue-on-error: true
         with:
           google_token: ${{secrets.GOOGLE_API_KEY}}
           sheet_id: "1xkgjUX6Qmk7rdJG-QPOToav-HWWtthJjnShIKnw3oIY"
