@@ -247,13 +247,34 @@ jobs:
           CLIENT_SECRET: ${{ secrets.KEYCLOAK_CLIENT_SECRET }}
           TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
 
-      - name: Autograding
+      # Шаги ниже — как в шаблоне bmstu-rsoi/lab5-template.
+      - name: Run API Tests
+        uses: matt-ball/newman-action@master
+        with:
+          collection: v4/postman/collection.json
+          environment: v4/postman/environment.json
+          delayRequest: 100
+          reporters: '[ "cli" ]'
+
+      - uses: education/autograding@v1
         id: autograder
-        uses: education/autograding@v1
         continue-on-error: true
 
+      # Без GOOGLE_API_KEY (выдаётся курсом) отметка в таблицу невозможна —
+      # не роняем из-за неё прогон, тесты к этому моменту уже прошли.
+      - name: Github auto grader mark
+        uses: Romanow/google-sheet-autograder-marker@v1.0
+        continue-on-error: true
+        with:
+          google_token: ${{secrets.GOOGLE_API_KEY}}
+          sheet_id: "1xkgjUX6Qmk7rdJG-QPOToav-HWWtthJjnShIKnw3oIY"
+          homework_number: 5
+          user_column: 'D'
+          column_offset: 'F'
+          mark: "'+"
+
       - name: Dump cluster state
-        if: failure() || steps.autograder.outcome == 'failure'
+        if: failure()
         continue-on-error: true
         run: |
           kubectl get pods,svc,ingress -n "$NAMESPACE" -o wide
@@ -262,9 +283,3 @@ jobs:
             kubectl logs -n "$NAMESPACE" deployment/"$svc" --tail 200 || true
             echo "::endgroup::"
           done
-
-      - name: Fail if tests failed
-        if: steps.autograder.outcome == 'failure'
-        run: |
-          echo "::error::Тестовый сценарий не прошёл"
-          exit 1
