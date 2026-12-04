@@ -4,12 +4,12 @@
   "values": [
     {
       "key": "serviceUrl",
-      "value": "http://IP_INGRESS",
+      "value": "http://89.169.131.189",
       "enabled": true
     },
     {
       "key": "identityProviderUrl",
-      "value": "http://IP_INGRESS",
+      "value": "http://89.169.131.189",
       "enabled": true
     },
     {
